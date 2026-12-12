@@ -71,12 +71,10 @@ def load_config() -> dict:
 
 def take_reading() -> dict:
     mem = core.meminfo()
-    total = mem.get("MemTotal", 0)
-    swap = mem.get("SwapTotal", 0)
     disk = shutil.disk_usage("/")
     return {
-        "mem": core.percent(total - mem.get("MemAvailable", total), total),
-        "swap": core.percent(swap - mem.get("SwapFree", swap), swap),
+        "mem": core.percent(mem["used"], mem["total"]),
+        "swap": core.percent(mem["swap_used"], mem["swap_total"]),
         "temp": core.read_temps().get("cpu"),
         "disk": core.percent(disk.used, disk.used + disk.free),
     }

@@ -1148,8 +1148,7 @@ class App:
         aid, label, cmd, note = boost.ACTIONS[self.boost_sel]
         if aid == "flush":
             mem = core.meminfo()
-            used = mem.get("SwapTotal", 0) - mem.get("SwapFree", 0)
-            if not boost.can_flush_swap(mem.get("MemAvailable", 0), used):
+            if not boost.can_flush_swap(mem["available"], mem["swap_used"]):
                 self.info_box(label, "Not safe right now: swapped data would not fit in free RAM, "
                                      "or swap is empty. Close an app first.")
                 return
