@@ -61,7 +61,7 @@ Size-aware cleanup categories, built live (no stale hardcoded numbers):
 | Journal → 100 MB | safe | `sudo journalctl --vacuum-size=100M` |
 | APT package cache | safe | `sudo apt clean` |
 | GNOME software cache | safe | delete |
-| `/tmp` leftovers | medium | delete |
+| Own `/tmp` files older than 1 day | medium | delete |
 | Old snap revisions | medium | `sudo snap remove --revision` |
 | Unused flatpak runtimes | medium | `sudo flatpak uninstall --unused` |
 | Rust `target/debug` | medium | delete, release builds kept |
@@ -103,6 +103,17 @@ Size-aware cleanup categories, built live (no stale hardcoded numbers):
   stripped) so runaway services are obvious
 - Recommendations for the issues found
 
+### 9. Boost (free RAM)
+- Move swap back into RAM (refused when it would not fit)
+- Install zram compressed swap, set swappiness to 10, drop file caches
+- Close an application with all its processes, listed by real (PSS) memory use;
+  the desktop, your terminal and sysmon's parents are never listed
+- `w` on any tab cycles the power profile
+- Processes tab: `z` pause, `c` resume, `n`/`N` lower/raise priority
+- Cleanup tab: `f` cleans every safe category after one confirmation
+
+Tests: `python3 -m unittest discover -s tests`
+
 ### 8. Settings
 - Refresh interval (0.5–10 s)
 - Alert thresholds: CPU %, RAM %, swap %, disk %, temperature °C
@@ -119,7 +130,8 @@ Global:
 | `q` | quit |
 | `?` | help overlay |
 | `Tab` / `Shift+Tab` | next / previous tab |
-| `1`–`8` | jump to tab |
+| `1`–`9` | jump to tab |
+| `w` | cycle power profile |
 | `p` | pause / resume sampling |
 | `+` / `-` | change refresh interval |
 | `e` | export Markdown report to `~/sysmon-report-*.md` |
@@ -221,4 +233,4 @@ rm -rf ~/Desktop/sysmon ~/.config/sysmon ~/.local/share/sysmon
 
 ## Version
 
-1.0.0 — Python 3.10+ (tested on Python 3.14), Linux only.
+1.1.0 — Python 3.10+ (tested on Python 3.14), Linux only.

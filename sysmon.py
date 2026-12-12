@@ -13,6 +13,8 @@ import os
 import queue
 import re
 import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -21,8 +23,9 @@ from collections import deque
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sysmon_core as core  # noqa: E402
+import sysmon_boost as boost  # noqa: E402
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 HOME = core.HOME
 CONFIG_DIR = os.path.join(HOME, ".config", "sysmon")
 STATE_DIR = os.path.join(HOME, ".local", "share", "sysmon")
@@ -43,7 +46,7 @@ DEFAULTS = {
 
 TABS = [
     "Dashboard", "Processes", "Disks", "Cleanup",
-    "Logs", "Services", "Health", "Settings",
+    "Logs", "Services", "Health", "Settings", "Boost",
 ]
 
 
@@ -180,6 +183,11 @@ class App:
         self.svc_off = 0
         self.svc_sel = 0
         self.svc_filter = ""
+
+        # boost
+        self.apps = []
+        self.boost_sel = 0
+        self.boost_off = 0
 
         # health
         self.health_off = 0
@@ -459,14 +467,16 @@ class App:
             if bad and not self.freeze_alerted:
                 self.freeze_alerted = True
                 self.set_status(f"{len(bad)} unclean shutdown (freeze/crash) detected — see Health", "warn")
+        if "apps" in r:
+            self.apps = r["apps"]
         if "diskscan" in r:
-            self.disk_scan = r["diskscan"]
+            self.disk_scan = r.pop("diskscan")
             self.disk_off = 0
             self.set_status(
                 f"Disk scan complete — {len(self.disk_scan.get('dirs', []))} dirs, "
                 f"{len(self.disk_scan.get('files', []))} files", "ok")
         if "clean" in r:
-            deleted, errors, label = r["clean"]
+            deleted, errors, label = r.pop("clean")
             if errors:
                 self.set_status(f"Cleaned {deleted} path(s), {len(errors)} error(s)", "warn")
             else:
@@ -494,6 +504,7 @@ class App:
                 5: self.draw_services,
                 6: self.draw_health,
                 7: self.draw_settings,
+                8: self.draw_boost,
             }[self.tab]()
             self.draw_footer()
             self.scr.refresh()
@@ -529,12 +540,12 @@ class App:
         self.hline(1, 0, self.w, self.c("dim"))
 
     def draw_tabs(self):
-        short = ["Dash", "Proc", "Disk", "Clean", "Logs", "Svc", "Health", "Set"]
-        names = TABS if self.w >= 104 else short
+        short = ["Dash", "Proc", "Disk", "Clean", "Logs", "Svc", "Health", "Set", "Boost"]
+        names = TABS if self.w >= 116 else short
         x = 1
         self.tab_spans = []
         for i, name in enumerate(names):
-            label = f" {i + 1} {name} "
+            label = f" {i + 1} {name} " if self.w >= 90 else f"{i + 1} {name}"
             if i == self.tab:
                 attr = self.c("acc", bold=True)
                 self.put(2, x, label, curses.A_REVERSE | attr)
@@ -545,14 +556,15 @@ class App:
 
     def draw_footer(self):
         keys = {
-            0: "Tab next · 1-8 jump · r refresh · +/- interval · p pause · e export · ? help · q quit",
-            1: "↑↓ select · s sort · R reverse · / filter · i info · k TERM · K KILL · e export · ? help",
+            0: "Tab next · 1-9 jump · 9 free RAM · w power mode · r refresh · +/- interval · p pause · e export · ? help · q quit",
+            1: "↑↓ · s sort · / filter · i info · k TERM · K KILL · z pause · c resume · n/N priority · ? help",
             2: "s scan dirs/files · r rescan · ↑↓ scroll · e export · ? help",
-            3: "space check · a safe · n none · c clean · s rescan · i info · ? help",
+            3: "space check · a safe · n none · c clean · f free all safe · s rescan · i info · ? help",
             4: "↑↓ scroll · f filter · / search · r reload · G end · e export · ? help",
             5: "↑↓ select · / filter · u start · x stop · t restart · r reload · ? help",
             6: "↑↓ scroll · s rescan freezes · r refresh · e export · ? help",
             7: "↑↓ field · ←→ adjust · enter edit · s save · ? help · q quit",
+            8: "↑↓ select · enter run / close app · r rescan · w power mode · ? help",
         }[self.tab]
         self.put(self.h - 2, 1, keys, self.c("dim"))
 
@@ -940,7 +952,7 @@ class App:
                 self.put(6 + i, 1, line.ljust(self.w - 2), curses.A_REVERSE | self.c("acc"))
             else:
                 self.put(6 + i, 1, line, attr)
-        total_all = sum(c["size"] for c in self.clean_cats)
+        total_all = sum(c["size"] for c in self.clean_cats if not c.get("noauto"))
         self.put(self.h - 4, 1,
                  f"Selected: {core.human(total_sel)} in {len(self.clean_checked)} categories   ·   "
                  f"scan total: {core.human(total_all)}", self.c("info"))
@@ -971,14 +983,19 @@ class App:
                 user_paths.extend(cat.get("paths", []))
         if user_paths:
             def work():
+                before = shutil.disk_usage(HOME).free
                 deleted, errors = core.delete_paths(user_paths)
-                return deleted, errors, f"{core.human(total)} targeted"
+                freed = max(0, shutil.disk_usage(HOME).free - before)
+                return deleted, errors, f"freed {core.human(freed)}"
             if self.tasks.submit("clean", work):
                 self.set_status("Cleaning user files…", "info")
         for cat in root_cmds:
             cmd = cat["cmd"]
             full = f"sudo bash -c {shlex.quote(cmd)}"
             self.run_interactive(full, f"root action: {cat['name']}")
+        self.clean_checked.clear()
+        if root_cmds and not user_paths:
+            self.tasks.submit("cleanup", core.cleanup_categories)
 
     # -- logs ---------------------------------------------------------------
 
@@ -1073,6 +1090,110 @@ class App:
         self.run_interactive(f"sudo systemctl {action} {u['unit']}", f"{action} {u['unit']}")
         if self.tasks.submit("services", core.load_services):
             self.set_status("Reloading services…", "info")
+
+    # -- boost --------------------------------------------------------------
+
+    def scan_apps(self):
+        self.tasks.submit("apps", boost.app_groups)
+
+    def boost_move(self, delta):
+        last = len(boost.ACTIONS) + len(self.apps) - 1
+        self.boost_sel = max(0, min(last, self.boost_sel + delta))
+
+    def draw_boost(self):
+        s = self.sample
+        if s:
+            mem, sw = s["mem"], s["swap"]
+            self.put(4, 1, f"RAM available {core.human(mem['available'])} of {core.human(mem['total'])}"
+                           f"   ·   swap used {core.human(sw['used'])} of {core.human(sw['total'])}",
+                     self.c("info", bold=True))
+        rows = [(label, note) for _, label, _, note in boost.ACTIONS]
+        rows += [(f"Close {g['name'][:28]:<28} {core.human(g['mem']):>10}  ({len(g['pids'])} proc)",
+                  "") for g in self.apps]
+        self.boost_move(0)
+        height = max(1, self.h - 10)
+        self.boost_off = min(self.boost_off, self.boost_sel)
+        self.boost_off = max(self.boost_off, self.boost_sel - height + 1)
+        for i, (label, note) in enumerate(rows[self.boost_off:self.boost_off + height]):
+            idx = self.boost_off + i
+            line = f"{label:<48} {note}"
+            if idx == self.boost_sel:
+                self.put(6 + i, 1, line.ljust(self.w - 2), curses.A_REVERSE | self.c("acc"))
+            else:
+                self.put(6 + i, 1, line, self.c("title" if idx < len(boost.ACTIONS) else "dim"))
+        if not self.apps:
+            self.put(self.h - 3, 1, "Scanning apps…", self.c("info"))
+        else:
+            self.put(self.h - 3, 1, "Closing an app asks it to quit; save your work first.", self.c("dim"))
+
+    def boost_click(self, my):
+        idx = self.boost_off + my - 6
+        if 6 <= my < self.h - 4 and idx < len(boost.ACTIONS) + len(self.apps):
+            self.boost_sel = idx
+
+    def boost_run(self):
+        if self.boost_sel >= len(boost.ACTIONS):
+            pos = self.boost_sel - len(boost.ACTIONS)
+            if pos >= len(self.apps):
+                return
+            app = self.apps[pos]
+            if self.confirm(f"Close {app['name']} ({len(app['pids'])} processes, "
+                            f"{core.human(app['mem'])})?\n\nUnsaved work in it may be lost.", "Free RAM"):
+                sent = boost.close_app(app["name"])
+                self.set_status(f"Asked {app['name']} to quit ({sent} processes) — press r to rescan", "ok")
+                self.scan_apps()
+            return
+        aid, label, cmd, note = boost.ACTIONS[self.boost_sel]
+        if aid == "flush":
+            mem = core.meminfo()
+            used = mem.get("SwapTotal", 0) - mem.get("SwapFree", 0)
+            if not boost.can_flush_swap(mem.get("MemAvailable", 0), used):
+                self.info_box(label, "Not safe right now: swapped data would not fit in free RAM, "
+                                     "or swap is empty. Close an app first.")
+                return
+        if self.confirm(f"{label}?\n\n{note}\n\nThis asks for your sudo password.", "Free RAM"):
+            self.run_interactive(f"sudo bash -c {shlex.quote(cmd)}", label)
+
+    def handle_boost(self, ch):
+        if ch in (curses.KEY_UP, ord("k")):
+            self.boost_move(-1)
+        elif ch in (curses.KEY_DOWN, ord("j")):
+            self.boost_move(1)
+        elif ch == curses.KEY_PPAGE:
+            self.boost_move(-10)
+        elif ch == curses.KEY_NPAGE:
+            self.boost_move(10)
+        elif ch in (10, 13, curses.KEY_ENTER):
+            self.boost_run()
+        elif ch == ord("r"):
+            self.scan_apps()
+
+    def control_selected(self, key):
+        procs = self.proc_view()
+        if not procs:
+            return
+        p = procs[max(0, min(self.proc_sel, len(procs) - 1))]
+        pid = p["pid"]
+        try:
+            if key == "z":
+                if pid == os.getpid() or p["comm"] in boost.PROTECTED:
+                    self.set_status(f"Pausing {p['comm']} would freeze your session", "warn")
+                    return
+                if not self.confirm(f"Pause {p['comm']} (PID {pid})? Press c to resume.", "Pause"):
+                    return
+                os.kill(pid, signal.SIGSTOP)
+                msg = "Paused"
+            elif key == "c":
+                os.kill(pid, signal.SIGCONT)
+                msg = "Resumed"
+            else:
+                nice = os.getpriority(os.PRIO_PROCESS, pid) + (5 if key == "n" else -5)
+                nice = max(-20, min(19, nice))
+                os.setpriority(os.PRIO_PROCESS, pid, nice)
+                msg = f"Niceness {nice} (higher = lower priority) for"
+            self.set_status(f"{msg} {p['comm']} ({pid})", "ok")
+        except OSError as exc:
+            self.set_status(f"Not allowed: {exc.strerror}", "warn")
 
     # -- health -------------------------------------------------------------
 
@@ -1190,6 +1311,8 @@ class App:
                 for x0, x1, idx in self.tab_spans:
                     if x0 <= mx < x1:
                         self.tab = idx
+                        if idx == 8:
+                            self.scan_apps()
                         return
             if bstate & curses.BUTTON1_DOUBLE_CLICKED:
                 if self.tab == 1:
@@ -1211,8 +1334,15 @@ class App:
         if ch == curses.KEY_BTAB:
             self.tab = (self.tab - 1) % len(TABS)
             return
-        if ord("1") <= ch <= ord("8"):
+        if ord("1") <= ch <= ord("9"):
             self.tab = ch - ord("1")
+            if self.tab == 8:
+                self.scan_apps()
+            return
+        if ch == ord("w"):
+            name = boost.cycle_power_profile()
+            self.set_status(f"Power mode: {name}" if name else "Power mode unavailable",
+                            "ok" if name else "warn")
             return
         if ch == ord("?"):
             self.help_overlay()
@@ -1270,9 +1400,13 @@ class App:
                 self.health_off += 10
         elif self.tab == 7:
             self.handle_settings(ch)
+        elif self.tab == 8:
+            self.handle_boost(ch)
 
     def scroll(self, delta):
-        if self.tab == 1:
+        if self.tab == 8:
+            self.boost_move(delta)
+        elif self.tab == 1:
             procs = self.proc_view()
             self.proc_sel = max(0, min(max(0, len(procs) - 1), self.proc_sel + delta))
         elif self.tab == 2:
@@ -1292,7 +1426,9 @@ class App:
         row = my - 6
         if row < 0:
             return
-        if self.tab == 1:
+        if self.tab == 8:
+            self.boost_click(my)
+        elif self.tab == 1:
             procs = self.proc_view()
             idx = self.proc_off + row
             if idx < len(procs):
@@ -1346,6 +1482,8 @@ class App:
             self.kill_selected(15)
         elif ch == ord("K"):
             self.kill_selected(9)
+        elif ch in (ord("z"), ord("c"), ord("n"), ord("N")):
+            self.control_selected(chr(ch))
         elif ch in (10, 13, curses.KEY_ENTER, ord("i")):
             self.proc_info()
         elif ch == ord("r"):
@@ -1414,6 +1552,9 @@ class App:
         elif ch == ord("n"):
             self.clean_checked.clear()
         elif ch == ord("c"):
+            self.clean_action()
+        elif ch == ord("f"):
+            self.clean_checked = {c["id"] for c in cats if c["risk"] == "safe" and c["size"]}
             self.clean_action()
         elif ch == ord("s"):
             if self.tasks.submit("cleanup", core.cleanup_categories):
@@ -1601,7 +1742,7 @@ class App:
     def help_overlay(self):
         rows = [
             "GLOBAL",
-            "  q quit · Tab next · Shift+Tab previous · 1–8 jump to tab",
+            "  q quit · Tab next · Shift+Tab previous · 1–9 jump to tab · w power mode",
             "  r reload · p pause · + / - refresh interval · e export · ? help",
             "",
             "DASHBOARD   CPU · RAM · swap · PSI · GPU · temps · disks · top procs",
@@ -1612,6 +1753,8 @@ class App:
             "SERVICES    ↑↓ · / filter · u start · x stop · t restart (sudo)",
             "HEALTH      checks · boot/freeze history · recommendations",
             "SETTINGS    ↑↓ field · ←→ change · enter toggle/edit · s save",
+            "BOOST       free RAM: enter runs an action or closes an app · r rescan",
+            "            processes: z pause · c resume · n/N priority   cleanup: f all safe",
             "",
             "Data: /proc · /sys · nvidia-smi · sensors · journalctl · systemctl",
             "History CSV: ~/.local/share/sysmon/history.csv",

@@ -704,18 +704,38 @@ def installer_files() -> list:
     return sorted(found)
 
 
-def _tmp_paths():
+def _newest_mtime(path: str) -> float:
+    newest = os.lstat(path).st_mtime
+    if os.path.isdir(path) and not os.path.islink(path):
+        for root, dirs, files in os.walk(path):
+            for name in dirs + files:
+                try:
+                    newest = max(newest, os.lstat(os.path.join(root, name)).st_mtime)
+                except OSError:
+                    pass
+    return newest
+
+
+def _tmp_paths(root: str = "/tmp", min_age: float = 86400.0):
+    """Own /tmp entries with nothing modified for a day."""
     blocked = {
         ".X11-unix", ".ICE-unix", ".font-unix", ".Test-unix", ".XIM-unix",
         ".X11-pipe", ".esd-0",
     }
     out = []
-    for path in glob.glob("/tmp/*"):
+    for path in glob.glob(os.path.join(root, "*")):
         name = os.path.basename(path)
-        if name in blocked or name.startswith(("systemd-", "snap-private-tmp", "pulse-")):
+        if name in blocked or name.startswith(("systemd-", "snap-private-tmp", "pulse-", ".mount_")):
+            continue
+        try:
+            if os.lstat(path).st_uid != os.getuid() or os.path.ismount(path):
+                continue
+            if time.time() - _newest_mtime(path) < min_age:
+                continue
+        except OSError:
             continue
         out.append(path)
-    return out
+    return sorted(out)
 
 
 def big_files(min_mb: int = 500, limit: int = 40) -> list:
@@ -791,8 +811,8 @@ def cleanup_categories() -> list:
         note="Keeps last 100 MB of logs")
     add("aptcache", "APT package cache", "safe", ["/var/cache/apt/archives"],
         cmd="apt clean", root=True)
-    add("tmp", "Temporary files (/tmp)", "medium", _tmp_paths(),
-        note="Apps may keep sockets here; usually safe")
+    add("tmp", "Temporary files older than 1 day", "medium", _tmp_paths(),
+        note="Only your own files, untouched for 24 hours")
     add("snap", "Old snap revisions", "medium", ["/var/lib/snapd/snaps"],
         cmd="snap list --all | awk '/disabled/{print $1, $3}' | while read -r n r; do snap remove --revision=\"$r\" \"$n\"; done",
         root=True, note="Needs sudo password")
@@ -803,6 +823,11 @@ def cleanup_categories() -> list:
         os.path.join(HOME, ".cache", "gnome-software"),
     ])
 
+    add("vscode", "Editor caches (VS Code, Cursor)", "safe", [
+        os.path.join(HOME, ".config", app, sub)
+        for app in ("Code", "Cursor") for sub in ("Cache", "CachedData", "Code Cache", "logs")])
+    add("chatgpt", "ChatGPT/Codex app caches", "safe", [
+        os.path.join(HOME, ".config", "Codex", sub) for sub in ("Cache", "Code Cache", "GPUCache")])
     add("rustdebug", "Rust target/debug builds", "medium", _find_target_debug(),
         note="Rebuildable with cargo build; keeps release")
     add("rusttarget", "Rust release target dirs", "high", rust_target_dirs(),
