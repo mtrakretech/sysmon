@@ -1,0 +1,13 @@
+[Unit]
+Description=sysmon background guard
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/python3 %h/Desktop/sysmon/sysmon.py --guard
+Restart=on-failure
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=graphical-session.target

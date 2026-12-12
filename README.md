@@ -114,6 +114,20 @@ Size-aware cleanup categories, built live (no stale hardcoded numbers):
 
 Tests: `python3 -m unittest discover -s tests`
 
+### Background guard
+`sysmon --guard` runs without a window, checking every 5 seconds:
+- notifies on sustained high RAM, CPU temperature or disk use (at most every 10 min each)
+- low-memory notifications offer a button to close the biggest app; nothing is closed without a click
+- switches to power-saver while the CPU is hot, then restores your mode (Settings → Guard auto-cooling)
+
+Thresholds come from Settings (press `s` to save them).
+
+```bash
+cp ~/Desktop/sysmon/sysmon-guard.service ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now sysmon-guard
+systemctl --user disable --now sysmon-guard   # to turn it off
+```
+
 ### 8. Settings
 - Refresh interval (0.5–10 s)
 - Alert thresholds: CPU %, RAM %, swap %, disk %, temperature °C

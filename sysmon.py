@@ -42,6 +42,7 @@ DEFAULTS = {
     "history": True,
     "history_interval": 60,
     "color": True,
+    "guard_cool": True,
 }
 
 TABS = [
@@ -205,6 +206,7 @@ class App:
             ("History logging", "history", "bool", 0, 1, 1, "{}"),
             ("History every (s)", "history_interval", "int", 10, 600, 10, "{:.0f}"),
             ("Colour mode", "color", "bool", 0, 1, 1, "{}"),
+            ("Guard auto-cooling", "guard_cool", "bool", 0, 1, 1, "{}"),
         ]
 
         self._setup_screen()
@@ -1881,10 +1883,15 @@ def main(argv=None):
     parser.add_argument("--report", action="store_true", help="print a markdown report and exit")
     parser.add_argument("--json", action="store_true", help="print JSON snapshot and exit")
     parser.add_argument("--check", action="store_true", help="verify all collectors and exit")
+    parser.add_argument("--guard", action="store_true", help="run the background guard")
     parser.add_argument("--version", action="version", version=f"sysmon {VERSION}")
     args = parser.parse_args(argv)
 
     locale.setlocale(locale.LC_ALL, "")
+
+    if args.guard:
+        import sysmon_guard
+        return sysmon_guard.main()
 
     if args.check:
         sampler = core.Sampler()
